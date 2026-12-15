@@ -149,7 +149,8 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
           if (touchStartX.current === null) return
           const dx = e.changedTouches[0].clientX - touchStartX.current
           touchStartX.current = null
-          if (Math.abs(dx) < 50) return
+          // When zoomed, horizontal drags belong to the scroll container.
+          if (zoom > 1.01 || Math.abs(dx) < 50) return
           if (dx < 0) go(page + 1)
           else go(page - 1)
         }}
