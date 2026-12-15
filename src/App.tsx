@@ -99,6 +99,7 @@ export default function App() {
               refresh()
             }}
             onProgress={(page) => update(readerBook.id, { progress: page })}
+            onZoom={(zoom) => update(readerBook.id, { pdfZoom: zoom })}
           />
         ) : (
           <EpubReader

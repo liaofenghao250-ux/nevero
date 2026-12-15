@@ -10,14 +10,18 @@ interface Props {
   book: BookRecord
   onBack: () => void
   onProgress: (page: number) => void
+  onZoom: (zoom: number) => void
 }
 
-export default function PdfReader({ book, onBack, onProgress }: Props) {
+export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
   const [pdf, setPdf] = useState<any>(null)
   const [page, setPage] = useState(book.progress ?? 0)
   const [numPages, setNumPages] = useState(0)
   const [error, setError] = useState<string | null>(null)
-  const [zoom, setZoom] = useState(1)
+  const [zoom, setZoom] = useState(() => {
+    const saved = book.pdfZoom
+    return saved && saved >= 0.75 && saved <= 3 ? saved : 1.25
+  })
   const [containerWidth, setContainerWidth] = useState(() => window.innerWidth)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
@@ -53,6 +57,10 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
     if (!pdf) return
     onProgress(page)
   }, [page])
+
+  useEffect(() => {
+    onZoom(zoom)
+  }, [zoom])
 
   useEffect(() => {
     const element = containerRef.current
