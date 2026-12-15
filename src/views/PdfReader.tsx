@@ -17,6 +17,8 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
   const [page, setPage] = useState(book.progress ?? 0)
   const [numPages, setNumPages] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [zoom, setZoom] = useState(1)
+  const [containerWidth, setContainerWidth] = useState(() => window.innerWidth)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const touchStartX = useRef<number | null>(null)
@@ -52,6 +54,23 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
   }, [page])
 
   useEffect(() => {
+    const element = containerRef.current
+    if (!element) return
+    const measure = () => {
+      const width = element.clientWidth
+      setContainerWidth(width > 80 ? width : window.innerWidth)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure)
+      return () => window.removeEventListener('resize', measure)
+    }
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
     if (!pdf || !canvasRef.current) return
     let cancelled = false
     async function render() {
@@ -59,10 +78,11 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
         const pdfPage = await pdf.getPage(page + 1)
         if (cancelled || !canvasRef.current) return
         const canvas = canvasRef.current
-        const containerWidth = containerRef.current?.clientWidth ?? window.innerWidth
+        const width = containerWidth > 80 ? containerWidth : window.innerWidth
         const base = pdfPage.getViewport({ scale: 1 })
-        const scale = Math.max(0.2, (containerWidth - 32) / base.width)
-        const viewport = pdfPage.getViewport({ scale })
+        // Fit the page to the screen first, then apply the user's zoom.
+        const fitScale = Math.max(0.2, (width - 32) / base.width)
+        const viewport = pdfPage.getViewport({ scale: fitScale * zoom })
         const dpr = Math.min(window.devicePixelRatio || 1, 2)
         canvas.width = Math.floor(viewport.width * dpr)
         canvas.height = Math.floor(viewport.height * dpr)
@@ -84,11 +104,15 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
     return () => {
       cancelled = true
     }
-  }, [pdf, page])
+  }, [pdf, page, zoom, containerWidth])
 
   const go = (next: number) => {
     if (next < 0 || next >= numPages) return
     setPage(next)
+  }
+
+  const changeZoom = (delta: number) => {
+    setZoom((current) => Math.min(3, Math.max(0.75, Math.round((current + delta) * 100) / 100)))
   }
 
   return (
@@ -121,10 +145,18 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
         )}
       </div>
 
-      <footer className="reader-bottom">
-        <button className="reader-nav" onClick={() => go(page - 1)} disabled={page <= 0 || !pdf}>Anterior</button>
-        <span className="meta">{numPages ? `${page + 1} / ${numPages}` : 'CARGANDO'}</span>
-        <button className="reader-nav" onClick={() => go(page + 1)} disabled={page >= numPages - 1 || !pdf}>Siguiente</button>
+      <footer className="reader-bottom pdf-footer">
+        <div className="reader-row">
+          <button className="reader-nav" onClick={() => go(page - 1)} disabled={page <= 0 || !pdf}>Anterior</button>
+          <span className="meta">{numPages ? `${page + 1} / ${numPages}` : 'CARGANDO'}</span>
+          <button className="reader-nav" onClick={() => go(page + 1)} disabled={page >= numPages - 1 || !pdf}>Siguiente</button>
+        </div>
+        <div className="zoom-row">
+          <button className="zoom-button" onClick={() => changeZoom(-0.25)} aria-label="Reducir zoom">−</button>
+          <span className="meta zoom-label">{Math.round(zoom * 100)}%</span>
+          <button className="zoom-button" onClick={() => changeZoom(0.25)} aria-label="Aumentar zoom">+</button>
+          <button className="zoom-reset" onClick={() => setZoom(1)} disabled={zoom === 1}>Ajustar</button>
+        </div>
       </footer>
     </div>
   )

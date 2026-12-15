@@ -364,18 +364,16 @@ p {
 }
 
 .pdf-container {
-  display: flex;
   flex: 1;
-  justify-content: center;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: auto;
   padding: 8px;
   background: var(--reader);
+  text-align: center;
 }
 
 .pdf-canvas {
   display: block;
-  align-self: flex-start;
+  margin: 0 auto;
   background: #fff;
 }
 
@@ -408,6 +406,53 @@ p {
   gap: 12px;
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--canvas);
+}
+
+.pdf-footer {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.reader-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.zoom-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.zoom-button,
+.zoom-reset {
+  min-width: 40px;
+  min-height: 34px;
+  border: 1px solid var(--line-control);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  padding: 4px 12px;
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.zoom-reset {
+  font-size: 12px;
+}
+
+.zoom-button:disabled,
+.zoom-reset:disabled {
+  opacity: 0.35;
+}
+
+.zoom-label {
+  min-width: 44px;
+  text-align: center;
 }
 
 .reader-nav {
