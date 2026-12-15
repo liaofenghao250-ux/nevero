@@ -22,6 +22,7 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const touchStartX = useRef<number | null>(null)
+  const renderTaskRef = useRef<any>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -90,19 +91,26 @@ export default function PdfReader({ book, onBack, onProgress }: Props) {
         canvas.style.height = `${viewport.height}px`
         const ctx = canvas.getContext('2d')
         if (!ctx) return
-        await pdfPage.render({
+        renderTaskRef.current?.cancel()
+        setError(null)
+        const task = pdfPage.render({
           canvas,
           canvasContext: ctx,
           viewport,
           transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined
-        } as any).promise
+        } as any)
+        renderTaskRef.current = task
+        await task.promise
       } catch (err: any) {
-        if (!cancelled) setError(err?.message ?? 'No se pudo renderizar la página')
+        if (err?.name !== 'RenderingCancelledException' && !cancelled) {
+          setError(err?.message ?? 'No se pudo renderizar la página')
+        }
       }
     }
     render()
     return () => {
       cancelled = true
+      renderTaskRef.current?.cancel()
     }
   }, [pdf, page, zoom, containerWidth])
 
