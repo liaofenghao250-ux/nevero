@@ -193,7 +193,7 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
   const [numPages, setNumPages] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [zoom, setZoom] = useState(() => {
-    const saved = book.pdfZoomV2
+    const saved = book.pdfZoomV3
     return saved && saved >= MIN_ZOOM && saved <= MAX_ZOOM ? saved : 1
   })
   const [cropMargins, setCropMargins] = useState(true)
