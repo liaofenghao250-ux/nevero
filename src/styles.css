@@ -445,6 +445,11 @@ p {
   font-size: 12px;
 }
 
+.zoom-reset.is-active {
+  border-color: var(--ice);
+  color: var(--ice);
+}
+
 .zoom-button:disabled,
 .zoom-reset:disabled {
   opacity: 0.35;

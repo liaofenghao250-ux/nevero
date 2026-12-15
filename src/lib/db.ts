@@ -9,7 +9,7 @@ export interface BookRecord {
   size: number
   blob: Blob
   progress: number
-  pdfZoom?: number
+  pdfZoomV2?: number
   epubCfi?: string
   favorite: boolean
   toRead: boolean
