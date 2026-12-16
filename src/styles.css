@@ -349,9 +349,119 @@ p {
 
 .reader-heading {
   display: flex;
+  flex: 1;
   flex-direction: column;
   min-width: 0;
   gap: 2px;
+}
+
+.reader-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.reader-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+  border: 1px solid var(--line-control);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.reader-tool.is-active {
+  border-color: var(--ice);
+  color: var(--ice);
+}
+
+.reader-search {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 46dvh;
+  border-bottom: 1px solid var(--line);
+  background: var(--sheet);
+  padding: 8px 12px;
+}
+
+.reader-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reader-search-bar input {
+  flex: 1;
+  min-width: 0;
+  min-height: 36px;
+  border: 1px solid var(--line-control);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 6px 10px;
+  font-size: 14px;
+}
+
+.reader-search-bar input::placeholder {
+  color: var(--text-2);
+}
+
+.reader-search-results {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.reader-search-note {
+  padding: 8px 2px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.reader-search-hit {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  padding: 10px 2px;
+  text-align: left;
+}
+
+.reader-search-snippet {
+  font-size: 13px;
+  line-height: 19px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.pdf-page {
+  position: relative;
+  width: fit-content;
+  margin: 0 auto;
+  line-height: 0;
+}
+
+.pdf-highlight {
+  position: absolute;
+  border-radius: 2px;
+  background: rgba(255, 205, 80, 0.45);
+  pointer-events: none;
+}
+
+.pdf-page.is-dark .pdf-canvas {
+  background: #121518;
 }
 
 .reader-heading strong {
@@ -383,6 +493,10 @@ p {
   width: 100%;
   min-height: 0;
   background: var(--paper);
+}
+
+.epub-container.is-dark {
+  background: #15191c;
 }
 
 .epub-container iframe {

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { BookRecord } from '../lib/db'
+import { useReaderDark } from '../lib/readerPrefs'
+import ReaderSearch from './ReaderSearch'
 import './Reader.css'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker
@@ -79,6 +81,86 @@ async function textBox(page: any, baseViewport: any): Promise<Rect | null> {
   }
   if (!isFinite(minX)) return null
   return { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
+}
+
+function itemSliceRect(item: any, baseViewport: any, f0: number, f1: number): Rect | null {
+  const m = item.transform as number[]
+  const fullWidth = item.width || 0
+  const lenX = Math.hypot(m[0], m[1]) || 1
+  const lenY = Math.hypot(m[2], m[3]) || 1
+  const height = item.height || lenY
+  const startX = m[4] + (m[0] / lenX) * fullWidth * f0
+  const startY = m[5] + (m[1] / lenX) * fullWidth * f0
+  const dx = (m[0] / lenX) * fullWidth * (f1 - f0)
+  const dy = (m[1] / lenX) * fullWidth * (f1 - f0)
+  const ax = (m[2] / lenY) * height * 0.85
+  const ay = (m[3] / lenY) * height * 0.85
+  const bx = -(m[2] / lenY) * height * 0.25
+  const by = -(m[3] / lenY) * height * 0.25
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const [lx, ly] of [[0, 0], [dx, dy]] as const) {
+    for (const [ox, oy] of [[0, 0], [ax, ay], [bx, by]] as const) {
+      const [vx, vy] = baseViewport.convertToViewportPoint(startX + lx + ox, startY + ly + oy)
+      if (vx < minX) minX = vx
+      if (vx > maxX) maxX = vx
+      if (vy < minY) minY = vy
+      if (vy > maxY) maxY = vy
+    }
+  }
+  if (!isFinite(minX)) return null
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY }
+}
+
+/** Rectangles for a term inside a single page's text items (scale-1 viewport coords). */
+async function findHighlightRects(page: any, baseViewport: any, term: string): Promise<Rect[]> {
+  const needle = term.toLowerCase()
+  if (!needle) return []
+  const content = await page.getTextContent()
+  const rects: Rect[] = []
+  for (const item of content.items as any[]) {
+    if (!item.str) continue
+    const hay = item.str.toLowerCase()
+    let idx = hay.indexOf(needle)
+    while (idx !== -1) {
+      const rect = itemSliceRect(item, baseViewport, idx / item.str.length, (idx + needle.length) / item.str.length)
+      if (rect) rects.push(rect)
+      idx = hay.indexOf(needle, idx + needle.length)
+    }
+  }
+  return rects
+}
+
+/**
+ * Dark mode for PDF pages: invert only neutral (paper/ink) pixels and leave colored
+ * image pixels alone so illustrations/photos stay legible.
+ * shortcut: grayscale photos invert too; swap to image-region masking if that matters.
+ */
+function invertNeutralPixels(canvas: HTMLCanvasElement) {
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+  try {
+    const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    const d = image.data
+    const dark = [18, 21, 24]
+    const light = [232, 235, 238]
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue
+      const r = d[i]
+      const g = d[i + 1]
+      const b = d[i + 2]
+      if (Math.max(r, g, b) - Math.min(r, g, b) > 28) continue
+      const inv = 1 - (r + g + b) / 765
+      d[i] = dark[0] + (light[0] - dark[0]) * inv
+      d[i + 1] = dark[1] + (light[1] - dark[1]) * inv
+      d[i + 2] = dark[2] + (light[2] - dark[2]) * inv
+    }
+    ctx.putImageData(image, 0, 0)
+  } catch {
+    // If pixel access fails, the page stays as rendered instead of breaking the view.
+  }
 }
 
 /** Never crop tighter than the median text block of the document. */
@@ -197,6 +279,14 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
     return saved && saved >= MIN_ZOOM && saved <= MAX_ZOOM ? saved : 1
   })
   const [cropMargins, setCropMargins] = useState(true)
+  const [dark, setDark] = useReaderDark()
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<{ page: number; snippet: string }[]>([])
+  const [searching, setSearching] = useState(false)
+  const [searched, setSearched] = useState(false)
+  const [highlight, setHighlight] = useState<{ page: number; term: string } | null>(null)
+  const [highlightRects, setHighlightRects] = useState<{ left: number; top: number; width: number; height: number }[]>([])
   const [containerSize, setContainerSize] = useState(() => ({
     w: window.innerWidth,
     h: Math.max(320, window.innerHeight - 240)
@@ -206,6 +296,8 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
   const touchStartX = useRef<number | null>(null)
   const baseCropRef = useRef<{ crop: CropFrac; aspect: number } | null>(null)
   const cropCacheRef = useRef<Map<number, Rect>>(new Map())
+  const searchTokenRef = useRef(0)
+  const pendingScrollRef = useRef(false)
 
   useEffect(() => {
     let cancelled = false
@@ -327,12 +419,37 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
         activeTask = task
         await task.promise
         if (cancelled) return
+        if (dark) invertNeutralPixels(canvas)
+        let nextRects: { left: number; top: number; width: number; height: number }[] = []
+        if (highlight && highlight.page === page) {
+          try {
+            const rects = await findHighlightRects(pdfPage, baseVp, highlight.term)
+            nextRects = rects.map((r) => ({
+              left: (r.x - crop.x) * scale,
+              top: (r.y - crop.y) * scale,
+              width: Math.max(2, r.w * scale),
+              height: Math.max(2, r.h * scale)
+            }))
+          } catch {
+            nextRects = []
+          }
+        }
+        if (cancelled) return
+        setHighlightRects(nextRects)
+        const shouldScroll = pendingScrollRef.current
+        pendingScrollRef.current = false
         const el = containerRef.current
         if (el) {
           requestAnimationFrame(() => {
             if (cancelled) return
-            el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2)
-            el.scrollTop = 0
+            const first = nextRects[0]
+            if (shouldScroll && first) {
+              el.scrollLeft = Math.max(0, first.left + first.width / 2 - el.clientWidth / 2)
+              el.scrollTop = Math.max(0, first.top - el.clientHeight * 0.25)
+            } else {
+              el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2)
+              el.scrollTop = 0
+            }
           })
         }
       } catch (err: any) {
@@ -346,11 +463,64 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
       cancelled = true
       activeTask?.cancel()
     }
-  }, [pdf, page, zoom, containerSize.w, containerSize.h, cropMargins])
+  }, [pdf, page, zoom, containerSize.w, containerSize.h, cropMargins, dark, highlight])
 
   const go = (next: number) => {
     if (next < 0 || next >= numPages) return
+    setHighlight((current) => (current ? null : current))
     setPage(next)
+  }
+
+  const searchBook = async () => {
+    const q = query.trim()
+    if (!q || !pdf) return
+    const token = ++searchTokenRef.current
+    const needle = q.toLowerCase()
+    const out: { page: number; snippet: string }[] = []
+    setSearching(true)
+    setSearched(false)
+    setResults([])
+    try {
+      for (let pageNumber = 1; pageNumber <= pdf.numPages && out.length < 200; pageNumber++) {
+        if (token !== searchTokenRef.current) return
+        try {
+          const pdfPage = await pdf.getPage(pageNumber)
+          const content = await pdfPage.getTextContent()
+          let text = ''
+          for (const item of content.items as any[]) {
+            if (!item.str) continue
+            text += item.str + (item.hasEOL ? '\n' : ' ')
+          }
+          const lower = text.toLowerCase()
+          let index = lower.indexOf(needle)
+          let perPage = 0
+          while (index !== -1 && perPage < 8 && out.length < 200) {
+            const from = Math.max(0, index - 45)
+            const to = Math.min(text.length, index + needle.length + 65)
+            const snippet = `${from > 0 ? '…' : ''}${text.slice(from, to).replace(/\s+/g, ' ').trim()}${to < text.length ? '…' : ''}`
+            out.push({ page: pageNumber - 1, snippet })
+            perPage++
+            index = lower.indexOf(needle, index + needle.length)
+          }
+        } catch {
+          // Skip pages whose text layer cannot be read (for example damaged ones).
+        }
+        if (pageNumber % 5 === 0) await new Promise((resolve) => setTimeout(resolve, 0))
+      }
+    } catch {
+      // If the document fails mid-search, show whatever was found so far.
+    }
+    if (token !== searchTokenRef.current) return
+    setResults(out)
+    setSearching(false)
+    setSearched(true)
+  }
+
+  const openResult = (result: { page: number; snippet: string }) => {
+    pendingScrollRef.current = true
+    setHighlight({ page: result.page, term: query.trim() })
+    setPage(result.page)
+    setSearchOpen(false)
   }
 
   const changeZoom = (delta: number) => {
@@ -365,7 +535,42 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
           <strong>{book.title}</strong>
           <span className="meta">{error ? 'PDF' : `PDF · PÁG. ${page + 1} / ${numPages || '…'}`}</span>
         </div>
+        <div className="reader-actions">
+          <button
+            className={`reader-tool${searchOpen ? ' is-active' : ''}`}
+            onClick={() => setSearchOpen((value) => !value)}
+            aria-label="Buscar dentro del libro"
+            aria-expanded={searchOpen}
+          >
+            <span aria-hidden="true">⌕</span> Buscar
+          </button>
+          <button
+            className={`reader-tool${dark ? ' is-active' : ''}`}
+            onClick={() => setDark((value) => !value)}
+            aria-pressed={dark}
+            aria-label="Modo oscuro del lector"
+          >
+            <span aria-hidden="true">◐</span> Oscuro
+          </button>
+        </div>
       </header>
+
+      {searchOpen && (
+        <ReaderSearch
+          query={query}
+          onQuery={setQuery}
+          onSubmit={searchBook}
+          onClose={() => setSearchOpen(false)}
+          searching={searching}
+          searched={searched}
+          hits={results.map((result, index) => ({
+            key: `${result.page}-${index}`,
+            label: `Pág. ${result.page + 1}`,
+            snippet: result.snippet,
+            onSelect: () => openResult(result)
+          }))}
+        />
+      )}
 
       <div
         className="pdf-container"
@@ -384,7 +589,16 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
         {error ? (
           <div className="reader-error">{error}</div>
         ) : (
-          <canvas ref={canvasRef} className="pdf-canvas" />
+          <div className={`pdf-page${dark ? ' is-dark' : ''}`}>
+            <canvas ref={canvasRef} className="pdf-canvas" />
+            {highlightRects.map((rect, index) => (
+              <span
+                key={index}
+                className="pdf-highlight"
+                style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+              />
+            ))}
+          </div>
         )}
       </div>
 
