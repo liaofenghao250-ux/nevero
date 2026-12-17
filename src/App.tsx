@@ -50,10 +50,10 @@ export default function App() {
   }, [refresh])
 
   useEffect(() => {
-    if (!notice) return
+    if (!notice || importing) return
     const timer = setTimeout(() => setNotice(null), 6000)
     return () => clearTimeout(timer)
-  }, [notice])
+  }, [notice, importing])
 
   useEffect(() => {
     const onPrompt = (event: Event) => {
@@ -160,7 +160,9 @@ export default function App() {
       if (duplicates) parts.push(`${duplicates} duplicado${duplicates === 1 ? '' : 's'}`)
       if (failed) parts.push(`${failed} con error`)
       const summary = parts.length ? parts.join(' · ') : 'No se importó ningún archivo'
-      const detail = errors.length ? ` — ${errors[0]}` : ''
+      const detail = errors.length
+        ? ` — ${errors.slice(0, 2).join(' · ')}${errors.length > 2 ? ` · +${errors.length - 2} más` : ''}`
+        : ''
       setNotice({
         text: summary + detail,
         tone: failed ? (added ? 'warn' : 'error') : duplicates && !added ? 'warn' : 'ok'
@@ -201,7 +203,9 @@ export default function App() {
   }
 
   const openBook = useCallback((book: BookRecord) => {
-    history.pushState({ nevero: 'reader' }, '')
+    if (history.state?.nevero !== 'reader') {
+      history.pushState({ nevero: 'reader' }, '')
+    }
     setReaderBook(book)
   }, [])
 

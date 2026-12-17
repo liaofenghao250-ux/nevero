@@ -40,6 +40,8 @@ export function searchSectionText(item: any, needle: string, limit = 50): EpubSe
     const textNode = node as Text
     const value = textNode.nodeValue || ''
     if (!value) continue
+    const parent = textNode.parentElement
+    if (parent && parent.closest('script,style,title,head')) continue
     if (raw.length > 0) {
       raw += ' '
       norm += ' '

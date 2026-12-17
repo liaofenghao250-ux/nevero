@@ -130,10 +130,13 @@ async function findHighlightRects(page: any, baseViewport: any, term: string): P
   const rects: Rect[] = []
   for (const item of content.items as any[]) {
     if (!item.str) continue
-    const hay = normalizeSearch(item.str)
+    const { text: hay, map } = normalizeWithMap(item.str)
     let idx = hay.indexOf(needle)
     while (idx !== -1) {
-      const rect = itemSliceRect(item, baseViewport, idx / hay.length, (idx + needle.length) / hay.length)
+      const startOrig = map[idx] ?? 0
+      const endNorm = Math.min(hay.length - 1, idx + needle.length - 1)
+      const endOrig = (map[endNorm] ?? startOrig) + 1
+      const rect = itemSliceRect(item, baseViewport, startOrig / item.str.length, endOrig / item.str.length)
       if (rect) rects.push(rect)
       idx = hay.indexOf(needle, idx + needle.length)
     }
@@ -436,7 +439,7 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
-      if (outlineOpen) return
+      if (outlineOpen || searchOpen) return
       if (event.key === 'ArrowRight' || event.key === 'PageDown') {
         event.preventDefault()
         go(page + 1)
@@ -451,7 +454,7 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [page, numPages, outlineOpen])
+  }, [page, numPages, outlineOpen, searchOpen])
 
   useEffect(() => {
     if (!pdf || !canvasRef.current) return
@@ -589,7 +592,7 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
     searchTokenRef.current++
     setSearching(false)
     setSearchStatus(null)
-    setSearched(true)
+    setSearched(false)
   }
 
   const closeSearch = () => {

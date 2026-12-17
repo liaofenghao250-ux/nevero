@@ -87,10 +87,15 @@ async function renderPdfCover(doc: pdfjsLib.PDFDocumentProxy): Promise<string | 
   }
 }
 
-async function inspectPdf(bytes: Uint8Array): Promise<{ title?: string; author?: string; cover?: string }> {
+async function inspectPdf(
+  bytes: Uint8Array,
+  sizeBytes: number
+): Promise<{ title?: string; author?: string; cover?: string }> {
   // Asignado dentro del closure del timeout; el assertion evita que TS lo estreche a null.
   let loadingTask = null as ReturnType<typeof pdfjsLib.getDocument> | null
   let doc: pdfjsLib.PDFDocumentProxy | null = null
+  // Large files get more time to open on slow phones (60 s per GB on top of 12 s).
+  const openTimeout = 12000 + Math.round((sizeBytes / (1024 * 1024 * 1024)) * 60000)
   try {
     const opened = await withTimeout(
       (async () => {
@@ -99,7 +104,7 @@ async function inspectPdf(bytes: Uint8Array): Promise<{ title?: string; author?:
         const meta = await loaded.getMetadata()
         return { loaded, meta }
       })(),
-      12000,
+      openTimeout,
       PDF_TIMEOUT
     )
     doc = opened.loaded
@@ -172,13 +177,17 @@ async function coverFromUrl(url: string): Promise<string | undefined> {
   }
 }
 
-async function inspectEpub(buffer: ArrayBuffer): Promise<{ title?: string; author?: string; cover?: string }> {
+async function inspectEpub(
+  buffer: ArrayBuffer,
+  sizeBytes: number
+): Promise<{ title?: string; author?: string; cover?: string }> {
   // epubjs no trae tipos propios en este proyecto; el módulo es un any declarado.
   let book: any = null
   let coverUrl: string | null = null
+  const readyTimeout = 10000 + Math.round((sizeBytes / (1024 * 1024 * 1024)) * 60000)
   try {
     book = ePub(buffer)
-    await withTimeout(Promise.resolve(book.ready), 10000, EPUB_ERROR)
+    await withTimeout(Promise.resolve(book.ready), readyTimeout, EPUB_ERROR)
     const metadata = await book.loaded.metadata
     const title = cleanTitle(metadata?.title)
     const author = cleanAuthor(metadata?.creator)
@@ -216,8 +225,8 @@ export async function inspectBookFile(
   const sha256 = await sha256Hex(buffer)
   const parsed =
     format === 'pdf'
-      ? await inspectPdf(new Uint8Array(buffer))
-      : await inspectEpub(buffer)
+      ? await inspectPdf(new Uint8Array(buffer), file.size)
+      : await inspectEpub(buffer, file.size)
   const result: BookInspection = {
     title: parsed.title ?? fallbackTitle,
     sha256

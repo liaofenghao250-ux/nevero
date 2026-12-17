@@ -213,7 +213,11 @@ export default function EpubReader({ book, onBack, onProgress }: Props) {
           try {
             await withTimeout(Promise.resolve(rendition.display(book.epubCfi)), 10000, 'display')
             displayed = true
-          } catch {
+          } catch (err: any) {
+            if (err?.message === 'display') {
+              // A timed-out display may still be running; never start a second one on top.
+              throw new Error('El EPUB tardó demasiado en abrirse')
+            }
             displayed = false
           }
         }
@@ -277,6 +281,24 @@ export default function EpubReader({ book, onBack, onProgress }: Props) {
   }, [searchOpen, settingsOpen, outlineOpen, ready])
 
   useEffect(() => {
+    if (!ready) return
+    let timer: number | undefined
+    const onResize = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        try { renditionRef.current?.resize() } catch { /* noop */ }
+      }, 150)
+    }
+    window.addEventListener('resize', onResize)
+    window.addEventListener('orientationchange', onResize)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('orientationchange', onResize)
+    }
+  }, [ready])
+
+  useEffect(() => {
     if (!settingsOpen) return
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setSettingsOpen(false)
@@ -289,7 +311,7 @@ export default function EpubReader({ book, onBack, onProgress }: Props) {
     const handler = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
-      if (outlineOpen || settingsOpen) return
+      if (outlineOpen || settingsOpen || searchOpen) return
       if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
         event.preventDefault()
         renditionRef.current?.prev()
@@ -300,13 +322,13 @@ export default function EpubReader({ book, onBack, onProgress }: Props) {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [outlineOpen, settingsOpen])
+  }, [outlineOpen, settingsOpen, searchOpen])
 
   const cancelSearch = () => {
     searchTokenRef.current++
     setSearching(false)
     setSearchStatus(null)
-    setSearched(true)
+    setSearched(false)
   }
 
   const closeSearch = () => {
