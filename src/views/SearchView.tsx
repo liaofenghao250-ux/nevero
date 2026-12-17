@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import type { BookRecord } from '../lib/db'
 import { formatSize } from '../lib/format'
+import { normalizeSearch } from '../lib/text'
+import Icon from './Icon'
 
 interface Props {
   books: BookRecord[]
@@ -11,9 +13,13 @@ interface Props {
 export default function SearchView({ books, onOpen, onImport }: Props) {
   const [query, setQuery] = useState('')
   const results = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = normalizeSearch(query.trim())
     if (!q) return []
-    return books.filter((b) => b.title.toLowerCase().includes(q))
+    return books.filter(
+      (book) =>
+        normalizeSearch(book.title).includes(q) ||
+        (book.author ? normalizeSearch(book.author).includes(q) : false)
+    )
   }, [books, query])
 
   return (
@@ -21,16 +27,19 @@ export default function SearchView({ books, onOpen, onImport }: Props) {
       <header className="screen-header">
         <div>
           <h1>Buscar</h1>
-          <p className="meta">TODO TU CATÁLOGO</p>
+          <p className="meta">POR TÍTULO O AUTOR</p>
         </div>
       </header>
 
       <div className="search-box">
-        <span aria-hidden="true">⌕</span>
+        <Icon name="search" size={18} />
         <input
+          type="search"
+          enterKeyHint="search"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Título, autor o texto"
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Título o autor"
+          aria-label="Buscar por título o autor"
           autoFocus
         />
       </div>
@@ -39,20 +48,22 @@ export default function SearchView({ books, onOpen, onImport }: Props) {
         <div className="empty">
           <span className="empty-line" />
           <h2>Busca en tu biblioteca</h2>
-          <p>Cuando tengas libros, podrás buscar por título, autor o dentro del texto.</p>
+          <p>Encuentra un libro por su título o su autor.</p>
           {books.length === 0 && <button className="primary" onClick={onImport}>Importar un libro</button>}
         </div>
       ) : results.length === 0 ? (
         <div className="empty">
           <h2>Sin coincidencias</h2>
-          <p>Prueba con otro título.</p>
+          <p>Prueba con otro título o autor.</p>
         </div>
       ) : (
         <div className="book-list">
           {results.map((book) => (
             <button key={book.id} className="search-result" onClick={() => onOpen(book)}>
               <strong>{book.title}</strong>
-              <span className="meta">{book.format.toUpperCase()} · {formatSize(book.size)}</span>
+              <span className="meta">
+                {[book.author, book.format.toUpperCase(), formatSize(book.size)].filter(Boolean).join(' · ')}
+              </span>
             </button>
           ))}
         </div>

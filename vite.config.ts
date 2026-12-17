@@ -12,15 +12,15 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icons/icon-192.png', 'icons/icon-512.png'],
       manifest: {
         name: 'Nevero',
         short_name: 'Nevero',
         description: 'Lector personal de PDF y EPUB',
+        lang: 'es',
         theme_color: '#0B0D0F',
         background_color: '#0B0D0F',
         display: 'standalone',
-        orientation: 'portrait',
+        orientation: 'any',
         start_url: base,
         scope: base,
         icons: [
@@ -35,7 +35,8 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}']
+        // mjs is required for the PDF.js worker to work offline.
+        globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff2}']
       }
     })
   ]

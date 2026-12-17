@@ -45,3 +45,28 @@
   font-size: 22px;
   line-height: 24px;
 }
+
+.app-notice {
+  position: fixed;
+  right: 12px;
+  bottom: calc(132px + env(safe-area-inset-bottom));
+  left: 12px;
+  z-index: 30;
+  padding: 12px 14px;
+  border: 1px solid var(--line-control);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 55%);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.app-notice.warn {
+  border-color: var(--ember);
+}
+
+.app-notice.error {
+  border-color: #d97b6c;
+  color: #f2c4bb;
+}

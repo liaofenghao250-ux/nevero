@@ -3,6 +3,9 @@ import * as pdfjsLib from 'pdfjs-dist'
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { BookRecord } from '../lib/db'
 import { useReaderDark } from '../lib/readerPrefs'
+import { normalizeSearch, normalizeWithMap } from '../lib/text'
+import Icon from './Icon'
+import OutlineSheet, { type OutlineEntry } from './OutlineSheet'
 import ReaderSearch from './ReaderSearch'
 import './Reader.css'
 
@@ -11,12 +14,17 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker
 interface Props {
   book: BookRecord
   onBack: () => void
-  onProgress: (page: number) => void
+  onProgress: (page: number, info: { totalPages: number }) => void
   onZoom: (zoom: number) => void
 }
 
 type Rect = { x: number; y: number; w: number; h: number }
 type CropFrac = { x0: number; y0: number; x1: number; y1: number }
+interface SearchHit {
+  page: number
+  snippet: string
+  term: string
+}
 
 const MIN_ZOOM = 1
 const MAX_ZOOM = 3
@@ -116,16 +124,16 @@ function itemSliceRect(item: any, baseViewport: any, f0: number, f1: number): Re
 
 /** Rectangles for a term inside a single page's text items (scale-1 viewport coords). */
 async function findHighlightRects(page: any, baseViewport: any, term: string): Promise<Rect[]> {
-  const needle = term.toLowerCase()
+  const needle = normalizeSearch(term)
   if (!needle) return []
   const content = await page.getTextContent()
   const rects: Rect[] = []
   for (const item of content.items as any[]) {
     if (!item.str) continue
-    const hay = item.str.toLowerCase()
+    const hay = normalizeSearch(item.str)
     let idx = hay.indexOf(needle)
     while (idx !== -1) {
-      const rect = itemSliceRect(item, baseViewport, idx / item.str.length, (idx + needle.length) / item.str.length)
+      const rect = itemSliceRect(item, baseViewport, idx / hay.length, (idx + needle.length) / hay.length)
       if (rect) rects.push(rect)
       idx = hay.indexOf(needle, idx + needle.length)
     }
@@ -134,9 +142,9 @@ async function findHighlightRects(page: any, baseViewport: any, term: string): P
 }
 
 /**
- * Dark mode for PDF pages: invert only neutral (paper/ink) pixels and leave colored
- * image pixels alone so illustrations/photos stay legible.
- * shortcut: grayscale photos invert too; swap to image-region masking if that matters.
+ * Dark mode for PDF pages: invert only neutral (paper/ink) pixels and only on
+ * pages that look like paper. Covers and full-colour pages stay as they are.
+ * shortcut: grayscale photos on text pages invert too; mask image regions if that matters.
  */
 function invertNeutralPixels(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d')
@@ -144,6 +152,17 @@ function invertNeutralPixels(canvas: HTMLCanvasElement) {
   try {
     const image = ctx.getImageData(0, 0, canvas.width, canvas.height)
     const d = image.data
+    let sampled = 0
+    let paper = 0
+    for (let i = 0; i < d.length; i += 32) {
+      if (d[i + 3] === 0) continue
+      sampled++
+      const r = d[i]
+      const g = d[i + 1]
+      const b = d[i + 2]
+      if ((r + g + b) / 3 > 200 && Math.max(r, g, b) - Math.min(r, g, b) <= 28) paper++
+    }
+    if (!sampled || paper / sampled < 0.45) return
     const dark = [18, 21, 24]
     const light = [232, 235, 238]
     for (let i = 0; i < d.length; i += 4) {
@@ -274,6 +293,7 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
   const [page, setPage] = useState(book.progress ?? 0)
   const [numPages, setNumPages] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [zoom, setZoom] = useState(() => {
     const saved = book.pdfZoomV3
     return saved && saved >= MIN_ZOOM && saved <= MAX_ZOOM ? saved : 1
@@ -282,56 +302,110 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
   const [dark, setDark] = useReaderDark()
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
-  const [results, setResults] = useState<{ page: number; snippet: string }[]>([])
+  const [results, setResults] = useState<SearchHit[]>([])
   const [searching, setSearching] = useState(false)
   const [searched, setSearched] = useState(false)
+  const [searchStatus, setSearchStatus] = useState<string | null>(null)
+  const [searchCapped, setSearchCapped] = useState(false)
+  const [searchNoText, setSearchNoText] = useState(false)
   const [highlight, setHighlight] = useState<{ page: number; term: string } | null>(null)
   const [highlightRects, setHighlightRects] = useState<{ left: number; top: number; width: number; height: number }[]>([])
+  const [outlineOpen, setOutlineOpen] = useState(false)
+  const [outlineEntries, setOutlineEntries] = useState<OutlineEntry[]>([])
+  const [outlineLoading, setOutlineLoading] = useState(false)
   const [containerSize, setContainerSize] = useState(() => ({
     w: window.innerWidth,
     h: Math.max(320, window.innerHeight - 240)
   }))
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const containerRef = useRef<HTMLDivElement>(null)
-  const touchStartX = useRef<number | null>(null)
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const baseCropRef = useRef<{ crop: CropFrac; aspect: number } | null>(null)
   const cropCacheRef = useRef<Map<number, Rect>>(new Map())
   const searchTokenRef = useRef(0)
   const pendingScrollRef = useRef(false)
+  const renderedPageRef = useRef(-1)
+  const outlineLoadedRef = useRef(false)
+  const outlineDestsRef = useRef<Map<string, any>>(new Map())
+
+  const go = (next: number) => {
+    if (next < 0 || next >= numPages) return
+    setHighlight((current) => (current ? null : current))
+    setError(null)
+    setPage(next)
+  }
+
+  const changeZoom = (delta: number) => {
+    setZoom((current) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((current + delta) * 100) / 100)))
+  }
 
   useEffect(() => {
     let cancelled = false
-    let loadingTask: any
+    let loadingTask: any = null
+    let objectUrl: string | null = null
     baseCropRef.current = null
     cropCacheRef.current = new Map()
+    renderedPageRef.current = -1
+    outlineLoadedRef.current = false
+    outlineDestsRef.current = new Map()
+    setPdf(null)
+    setNumPages(0)
+    setError(null)
+    setOutlineEntries([])
+    setOutlineOpen(false)
+    setSearchOpen(false)
+    setResults([])
+    setSearched(false)
+    setSearching(false)
+    setSearchStatus(null)
+    setHighlight(null)
     async function load() {
       try {
-        const data = await book.blob.arrayBuffer()
-        loadingTask = pdfjsLib.getDocument({ data })
+        // Blob URL avoids copying the whole PDF into memory before PDF.js reads it.
+        objectUrl = URL.createObjectURL(book.blob)
+        loadingTask = pdfjsLib.getDocument({ url: objectUrl })
         const doc = await loadingTask.promise
         const base = await computeBaseCrop(doc)
-        if (cancelled) {
-          loadingTask.destroy()
-          return
-        }
+        if (cancelled) return
         baseCropRef.current = base
-        setPdf(doc)
         setNumPages(doc.numPages)
+        setPage((current) => Math.min(Math.max(0, current), Math.max(0, doc.numPages - 1)))
+        setPdf(doc)
       } catch (err: any) {
-        setError(err?.message ?? 'No se pudo abrir el PDF')
+        if (cancelled) return
+        const name = err?.name
+        const message =
+          name === 'PasswordException'
+            ? 'PDF protegido con contraseña'
+            : name === 'InvalidPDFException'
+              ? 'PDF dañado o no válido'
+              : err?.message ?? 'No se pudo abrir el PDF'
+        setError(message)
       }
     }
     load()
     return () => {
       cancelled = true
-      loadingTask?.destroy()
+      searchTokenRef.current++
+      const task = loadingTask
+      const url = objectUrl
+      if (task) {
+        Promise.resolve()
+          .then(() => task.destroy())
+          .catch(() => {})
+          .finally(() => {
+            if (url) URL.revokeObjectURL(url)
+          })
+      } else if (url) {
+        URL.revokeObjectURL(url)
+      }
     }
-  }, [book.id])
+  }, [book.id, reloadKey])
 
   useEffect(() => {
-    if (!pdf) return
-    onProgress(page)
-  }, [page])
+    if (!pdf || !numPages) return
+    onProgress(page, { totalPages: numPages })
+  }, [page, numPages, pdf])
 
   useEffect(() => {
     onZoom(zoom)
@@ -359,10 +433,45 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
   }, [])
 
   useEffect(() => {
+    const handler = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+      if (outlineOpen) return
+      if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+        event.preventDefault()
+        go(page + 1)
+      } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+        event.preventDefault()
+        go(page - 1)
+      } else if (event.key === '+' || event.key === '=') {
+        changeZoom(ZOOM_STEP)
+      } else if (event.key === '-') {
+        changeZoom(-ZOOM_STEP)
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [page, numPages, outlineOpen])
+
+  useEffect(() => {
     if (!pdf || !canvasRef.current) return
     let cancelled = false
     let activeTask: any = null
     const pageNumber = page + 1
+    const container = containerRef.current
+    const previousCanvas = canvasRef.current
+    const prevW = previousCanvas.offsetWidth
+    const prevH = previousCanvas.offsetHeight
+    const samePage = renderedPageRef.current === pageNumber
+    let anchor: { x: number; y: number } | null = null
+    if (container && samePage && prevW > 0 && prevH > 0) {
+      const er = container.getBoundingClientRect()
+      const cr = previousCanvas.getBoundingClientRect()
+      anchor = {
+        x: er.left + container.clientWidth / 2 - cr.left,
+        y: er.top + container.clientHeight / 2 - cr.top
+      }
+    }
     async function render() {
       try {
         const pdfPage = await pdf.getPage(pageNumber)
@@ -436,16 +545,27 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
         }
         if (cancelled) return
         setHighlightRects(nextRects)
+        renderedPageRef.current = pageNumber
         const shouldScroll = pendingScrollRef.current
         pendingScrollRef.current = false
         const el = containerRef.current
         if (el) {
+          const scaleX = prevW > 0 ? outW / prevW : 1
+          const scaleY = prevH > 0 ? outH / prevH : 1
           requestAnimationFrame(() => {
             if (cancelled) return
             const first = nextRects[0]
+            const currentCanvas = canvasRef.current
             if (shouldScroll && first) {
               el.scrollLeft = Math.max(0, first.left + first.width / 2 - el.clientWidth / 2)
               el.scrollTop = Math.max(0, first.top - el.clientHeight * 0.25)
+            } else if (anchor && samePage && currentCanvas) {
+              const er = el.getBoundingClientRect()
+              const cr = currentCanvas.getBoundingClientRect()
+              const targetLeft = er.left + el.clientWidth / 2 - anchor.x * scaleX
+              const targetTop = er.top + el.clientHeight / 2 - anchor.y * scaleY
+              el.scrollLeft += cr.left - targetLeft
+              el.scrollTop += cr.top - targetTop
             } else {
               el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2)
               el.scrollTop = 0
@@ -465,23 +585,39 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
     }
   }, [pdf, page, zoom, containerSize.w, containerSize.h, cropMargins, dark, highlight])
 
-  const go = (next: number) => {
-    if (next < 0 || next >= numPages) return
-    setHighlight((current) => (current ? null : current))
-    setPage(next)
+  const cancelSearch = () => {
+    searchTokenRef.current++
+    setSearching(false)
+    setSearchStatus(null)
+    setSearched(true)
+  }
+
+  const closeSearch = () => {
+    if (searching) cancelSearch()
+    setSearchOpen(false)
   }
 
   const searchBook = async () => {
-    const q = query.trim()
-    if (!q || !pdf) return
+    const raw = query.trim()
+    if (!raw || !pdf) return
+    const needle = normalizeSearch(raw)
+    if (!needle) return
     const token = ++searchTokenRef.current
-    const needle = q.toLowerCase()
-    const out: { page: number; snippet: string }[] = []
+    const out: SearchHit[] = []
+    let pagesWithText = 0
     setSearching(true)
     setSearched(false)
+    setSearchStatus(`Buscando en ${pdf.numPages} páginas…`)
+    setSearchCapped(false)
+    setSearchNoText(false)
     setResults([])
     try {
-      for (let pageNumber = 1; pageNumber <= pdf.numPages && out.length < 200; pageNumber++) {
+      for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber++) {
+        if (token !== searchTokenRef.current) return
+        if (pageNumber === 1 || pageNumber % 5 === 0) {
+          setSearchStatus(`Buscando pág. ${pageNumber} / ${pdf.numPages}…`)
+          await new Promise((resolve) => setTimeout(resolve, 0))
+        }
         if (token !== searchTokenRef.current) return
         try {
           const pdfPage = await pdf.getPage(pageNumber)
@@ -491,21 +627,30 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
             if (!item.str) continue
             text += item.str + (item.hasEOL ? '\n' : ' ')
           }
-          const lower = text.toLowerCase()
-          let index = lower.indexOf(needle)
+          if (text.trim()) pagesWithText++
+          const { text: norm, map } = normalizeWithMap(text)
+          let index = norm.indexOf(needle)
           let perPage = 0
           while (index !== -1 && perPage < 8 && out.length < 200) {
-            const from = Math.max(0, index - 45)
-            const to = Math.min(text.length, index + needle.length + 65)
-            const snippet = `${from > 0 ? '…' : ''}${text.slice(from, to).replace(/\s+/g, ' ').trim()}${to < text.length ? '…' : ''}`
-            out.push({ page: pageNumber - 1, snippet })
+            const origStart = map[index] ?? 0
+            const endNorm = Math.min(norm.length - 1, index + needle.length - 1)
+            const origEnd = (map[endNorm] ?? origStart) + 1
+            const from = Math.max(0, origStart - 45)
+            const to = Math.min(text.length, origEnd + 65)
+            let snippet = text.slice(from, to).replace(/\s+/g, ' ').trim()
+            if (from > 0) snippet = '…' + snippet
+            if (to < text.length) snippet += '…'
+            out.push({ page: pageNumber - 1, snippet, term: raw })
             perPage++
-            index = lower.indexOf(needle, index + needle.length)
+            index = norm.indexOf(needle, index + needle.length)
+          }
+          if (out.length >= 200) {
+            setSearchCapped(true)
+            break
           }
         } catch {
           // Skip pages whose text layer cannot be read (for example damaged ones).
         }
-        if (pageNumber % 5 === 0) await new Promise((resolve) => setTimeout(resolve, 0))
       }
     } catch {
       // If the document fails mid-search, show whatever was found so far.
@@ -513,44 +658,103 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
     if (token !== searchTokenRef.current) return
     setResults(out)
     setSearching(false)
+    setSearchStatus(null)
     setSearched(true)
+    if (out.length === 0 && pagesWithText === 0) setSearchNoText(true)
   }
 
-  const openResult = (result: { page: number; snippet: string }) => {
+  const openResult = (result: SearchHit) => {
     pendingScrollRef.current = true
-    setHighlight({ page: result.page, term: query.trim() })
+    setHighlight({ page: result.page, term: result.term })
     setPage(result.page)
     setSearchOpen(false)
   }
 
-  const changeZoom = (delta: number) => {
-    setZoom((current) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round((current + delta) * 100) / 100)))
+  const openOutline = async () => {
+    if (searching) cancelSearch()
+    setSearchOpen(false)
+    setOutlineOpen(true)
+    if (outlineLoadedRef.current || !pdf) return
+    setOutlineLoading(true)
+    try {
+      const raw = await pdf.getOutline()
+      const entries: OutlineEntry[] = []
+      const dests = new Map<string, any>()
+      let counter = 0
+      const walk = (items: any[], level: number) => {
+        for (const item of items) {
+          if (item && item.title && item.dest != null) {
+            const id = String(counter++)
+            entries.push({ id, label: String(item.title).trim() || 'Sin título', level })
+            dests.set(id, item.dest)
+          }
+          if (Array.isArray(item?.items)) walk(item.items, level + 1)
+        }
+      }
+      walk(Array.isArray(raw) ? raw : [], 0)
+      outlineDestsRef.current = dests
+      setOutlineEntries(entries)
+    } catch {
+      setOutlineEntries([])
+    } finally {
+      outlineLoadedRef.current = true
+      setOutlineLoading(false)
+    }
+  }
+
+  const selectOutline = async (id: string) => {
+    try {
+      let dest = outlineDestsRef.current.get(id)
+      if (typeof dest === 'string') dest = await pdf.getDestination(dest)
+      if (Array.isArray(dest) && dest[0] != null) {
+        const index = await pdf.getPageIndex(dest[0])
+        if (typeof index === 'number' && index >= 0) {
+          setOutlineOpen(false)
+          go(index)
+        }
+      }
+    } catch {
+      // Unresolvable outline destination: keep the sheet open.
+    }
   }
 
   return (
     <div className="reader-screen">
       <header className="reader-top">
-        <button className="reader-back" onClick={onBack} aria-label="Volver">←</button>
+        <button className="reader-back" onClick={onBack} aria-label="Volver">
+          <Icon name="back" size={22} />
+        </button>
         <div className="reader-heading">
           <strong>{book.title}</strong>
           <span className="meta">{error ? 'PDF' : `PDF · PÁG. ${page + 1} / ${numPages || '…'}`}</span>
         </div>
         <div className="reader-actions">
           <button
-            className={`reader-tool${searchOpen ? ' is-active' : ''}`}
-            onClick={() => setSearchOpen((value) => !value)}
-            aria-label="Buscar dentro del libro"
-            aria-expanded={searchOpen}
+            className={`reader-tool icon${outlineOpen ? ' is-active' : ''}`}
+            onClick={openOutline}
+            aria-label="Índice del libro"
+            aria-expanded={outlineOpen}
+            title="Índice"
           >
-            <span aria-hidden="true">⌕</span> Buscar
+            <Icon name="list" />
           </button>
           <button
-            className={`reader-tool${dark ? ' is-active' : ''}`}
+            className={`reader-tool icon${searchOpen ? ' is-active' : ''}`}
+            onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+            aria-label="Buscar dentro del libro"
+            aria-expanded={searchOpen}
+            title="Buscar"
+          >
+            <Icon name="search" />
+          </button>
+          <button
+            className={`reader-tool icon${dark ? ' is-active' : ''}`}
             onClick={() => setDark((value) => !value)}
             aria-pressed={dark}
-            aria-label="Modo oscuro del lector"
+            aria-label={dark ? 'Desactivar modo oscuro' : 'Activar modo oscuro'}
+            title="Modo oscuro"
           >
-            <span aria-hidden="true">◐</span> Oscuro
+            <Icon name={dark ? 'sun' : 'moon'} />
           </button>
         </div>
       </header>
@@ -560,9 +764,17 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
           query={query}
           onQuery={setQuery}
           onSubmit={searchBook}
-          onClose={() => setSearchOpen(false)}
+          onClose={closeSearch}
           searching={searching}
           searched={searched}
+          status={searchStatus}
+          onCancel={cancelSearch}
+          capped={searchCapped}
+          emptyNote={
+            searchNoText
+              ? 'Este PDF no parece tener capa de texto (páginas escaneadas).'
+              : null
+          }
           hits={results.map((result, index) => ({
             key: `${result.page}-${index}`,
             label: `Pág. ${result.page + 1}`,
@@ -572,35 +784,49 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
         />
       )}
 
-      <div
-        className="pdf-container"
-        ref={containerRef}
-        onTouchStart={(e) => { touchStartX.current = e.touches[0].clientX }}
-        onTouchEnd={(e) => {
-          if (touchStartX.current === null) return
-          const dx = e.changedTouches[0].clientX - touchStartX.current
-          touchStartX.current = null
-          // When zoomed, horizontal drags belong to the scroll container.
-          if (zoom > 1.01 || Math.abs(dx) < 50) return
-          if (dx < 0) go(page + 1)
-          else go(page - 1)
-        }}
-      >
-        {error ? (
-          <div className="reader-error">{error}</div>
-        ) : (
-          <div className={`pdf-page${dark ? ' is-dark' : ''}`}>
-            <canvas ref={canvasRef} className="pdf-canvas" />
-            {highlightRects.map((rect, index) => (
-              <span
-                key={index}
-                className="pdf-highlight"
-                style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
-              />
-            ))}
+      {error ? (
+        <div className="reader-error" role="alert">
+          <p>{error}</p>
+          <div className="reader-error-actions">
+            <button className="ghost" onClick={onBack}>Volver</button>
+            <button className="primary" onClick={() => setReloadKey((key) => key + 1)}>Reintentar</button>
           </div>
-        )}
-      </div>
+        </div>
+      ) : (
+        <div
+          className="pdf-container"
+          ref={containerRef}
+          onTouchStart={(event) => {
+            touchStartRef.current = { x: event.touches[0].clientX, y: event.touches[0].clientY }
+          }}
+          onTouchEnd={(event) => {
+            const start = touchStartRef.current
+            if (!start) return
+            touchStartRef.current = null
+            const dx = event.changedTouches[0].clientX - start.x
+            const dy = event.changedTouches[0].clientY - start.y
+            // When zoomed, horizontal drags belong to the scroll container.
+            if (zoom > 1.01 || Math.abs(dx) < 50 || Math.abs(dx) < Math.abs(dy) * 1.5) return
+            if (dx < 0) go(page + 1)
+            else go(page - 1)
+          }}
+        >
+          {!pdf ? (
+            <div className="reader-status">Cargando PDF…</div>
+          ) : (
+            <div className={`pdf-page${dark ? ' is-dark' : ''}`}>
+              <canvas ref={canvasRef} className="pdf-canvas" />
+              {highlightRects.map((rect, index) => (
+                <span
+                  key={index}
+                  className="pdf-highlight"
+                  style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <footer className="reader-bottom pdf-footer">
         <div className="reader-row">
@@ -609,19 +835,28 @@ export default function PdfReader({ book, onBack, onProgress, onZoom }: Props) {
           <button className="reader-nav" onClick={() => go(page + 1)} disabled={page >= numPages - 1 || !pdf}>Siguiente</button>
         </div>
         <div className="zoom-row">
-          <button className="zoom-button" onClick={() => changeZoom(-ZOOM_STEP)} disabled={zoom <= MIN_ZOOM} aria-label="Reducir zoom">−</button>
+          <button className="zoom-button" onClick={() => changeZoom(-ZOOM_STEP)} disabled={zoom <= MIN_ZOOM || !pdf} aria-label="Reducir zoom">−</button>
           <span className="meta zoom-label">{Math.round(zoom * 100)}%</span>
-          <button className="zoom-button" onClick={() => changeZoom(ZOOM_STEP)} disabled={zoom >= MAX_ZOOM} aria-label="Aumentar zoom">+</button>
+          <button className="zoom-button" onClick={() => changeZoom(ZOOM_STEP)} disabled={zoom >= MAX_ZOOM || !pdf} aria-label="Aumentar zoom">+</button>
           <button className="zoom-reset" onClick={() => setZoom(1)} disabled={zoom === 1}>Ajustar</button>
           <button
             className={`zoom-reset${cropMargins ? ' is-active' : ''}`}
-            onClick={() => setCropMargins((v) => !v)}
+            onClick={() => setCropMargins((value) => !value)}
             aria-pressed={cropMargins}
           >
             Márgenes
           </button>
         </div>
       </footer>
+
+      {outlineOpen && (
+        <OutlineSheet
+          entries={outlineEntries}
+          loading={outlineLoading}
+          onSelect={selectOutline}
+          onClose={() => setOutlineOpen(false)}
+        />
+      )}
     </div>
   )
 }

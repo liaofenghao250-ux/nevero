@@ -11,32 +11,31 @@ https://liaofenghao250-ux.github.io/nevero/
 ```bash
 npm install
 npm run dev
+npm run typecheck
 ```
 
 ## Producción (GitHub Pages)
 
 ```bash
-VITE_BASE=/nevero/ npm run build
+npm run build:pages
 touch dist/.nojekyll
 cd dist
-git init
-git checkout -b gh-pages
-git add .
+git add -A
 git commit -m "deploy"
-git remote add origin https://github.com/liaofenghao250-ux/nevero.git
 git push -f origin gh-pages
 ```
 
-La rama `gh-pages` se publica en la URL de arriba. El código fuente está en `master`.
+`dist/` es su propio repositorio con la rama `gh-pages` apuntando a `https://github.com/liaofenghao250-ux/nevero.git`. El código fuente está en `master`.
 
-## Estado
+## Funciones
 
-- Biblioteca con IndexedDB.
-- Importar PDF/EPUB.
-- Lector PDF con PDF.js y lector EPUB con epub.js.
-- Filtros, favoritos, En cola/Leído y progreso guardado.
-- PWA instalable con manifest y service worker.
+- Biblioteca con IndexedDB: portadas, título y autor extraídos del archivo, búsqueda por título o autor, filtros, favoritos, En cola/Leído y progreso.
+- Importación con detección de duplicados (SHA-256), validación de PDF/EPUB dañados o con DRM y aviso de resultado.
+- Lector PDF con PDF.js: ajuste inteligente con recorte de márgenes, zoom 100–300 % centrado, índice, búsqueda con resaltado, modo oscuro y navegación por teclado.
+- Lector EPUB con epub.js: paginado, temas Papel/Sepia/Oscuro, tamaño de texto, índice, búsqueda con salto y resaltado, zonas de toque para pasar página y progreso por porcentaje.
+- PWA instalable y offline (incluido el worker de PDF.js), con actualización automática del service worker.
+- El botón Atrás de Android vuelve del lector a la biblioteca.
 
-## Siguiente
+## Pendiente
 
-Modo oscuro del lector, búsqueda dentro del libro, anotaciones, TTS/audio y backup.
+Backup/exportación real de la biblioteca (el APK wrapper necesita soporte de descargas), TTS/audio con pantalla apagada, anotaciones y subrayados exportables a Obsidian, scroll vertical continuo en PDF y modo columna única.
