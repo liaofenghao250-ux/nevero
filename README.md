@@ -20,15 +20,14 @@ npm run typecheck
 npm run build:pages
 touch dist/.nojekyll
 cd dist
-git init
-git checkout -b gh-pages
+# Solo la primera vez (si dist/.git no existe):
+# git init && git checkout -b gh-pages && git remote add origin https://github.com/liaofenghao250-ux/nevero.git
 git add -A
 git commit -m "deploy"
-git remote add origin https://github.com/liaofenghao250-ux/nevero.git
 git push -f origin gh-pages
 ```
 
-Cada `vite build` vacía `dist/` (incluido su `.git`), así que `dist/` se reinicializa como repositorio `gh-pages` en cada despliegue. El código fuente está en `master`.
+`dist/` es un repositorio aparte en la rama `gh-pages`; el código fuente está en `master`.
 
 ## Funciones
 
